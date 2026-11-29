@@ -1,6 +1,7 @@
 import { fileTypeFromBuffer } from "file-type";
 
 import { CFB_MIME } from "./mime";
+import { sniffActiveContent } from "./active-content";
 import { isUtf16Text } from "./text-type";
 
 export interface DetectedType {
@@ -19,6 +20,10 @@ export async function detectType(buffer: Buffer): Promise<DetectedType | undefin
   const result = await fileTypeFromBuffer(buffer);
   if (!result) {
     return undefined;
+  }
+  // file-type labels any `<?xml` document as XML; most SVG files start that way.
+  if (result.mime === "application/xml" && sniffActiveContent(buffer) === "svg") {
+    return { mime: "image/svg+xml", ext: "svg" };
   }
   if (result.mime === CFB_MIME && isWindowsInstaller(buffer)) {
     return { mime: "application/x-msi", ext: "msi" };

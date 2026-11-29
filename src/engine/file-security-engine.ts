@@ -134,6 +134,9 @@ export class FileSecurityEngine {
             denyExtensions: config.metadata.denyExtensions
               ? [...config.metadata.denyExtensions]
               : undefined,
+            allowExtensions: config.metadata.allowExtensions
+              ? [...config.metadata.allowExtensions]
+              : undefined,
           }
         : undefined,
 

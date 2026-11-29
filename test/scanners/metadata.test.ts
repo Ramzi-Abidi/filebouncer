@@ -108,4 +108,68 @@ describe("metadata scanner", () => {
     );
     expect(result.threats).toEqual([]);
   });
+
+  describe("web-executable extensions", () => {
+    const scanName = (filename: string, config = {}) =>
+      new FileSecurityEngine({ scanners: ["metadata"], metadata: config }).scan(EMPTY, {
+        filename,
+      });
+
+    it.each(["shell.php", "x.phtml", "cmd.aspx", "page.jsp", "run.cgi", "index.html", "a.hta"])(
+      "blocks %s",
+      async (filename) => {
+        const result = await scanName(filename);
+        expect(result.threats.map((t) => t.code)).toContain("SUSPICIOUS_EXTENSION");
+        expect(result.ok).toBe(false);
+      },
+    );
+
+    it("blocks a PHP extension hidden before an image extension", async () => {
+      const result = await scanName("avatar.php.jpg");
+      expect(result.threats.map((t) => t.code)).toContain("SUSPICIOUS_EXTENSION");
+      expect(result.ok).toBe(false);
+    });
+
+    it.each(["setup.icloud.com.json", "backup-mysite.com.zip", "app.js.map", "notes.exe.txt"])(
+      "only judges %s by its final extension for non-server-handler entries",
+      async (filename) => {
+        const result = await scanName(filename);
+        expect(result.threats.map((t) => t.code)).not.toContain("SUSPICIOUS_EXTENSION");
+        expect(result.ok).toBe(true);
+      },
+    );
+
+    it("still checks inner segments against custom denyExtensions", async () => {
+      const result = await scanName("logo.svg.png", { denyExtensions: ["svg"] });
+      expect(result.threats.map((t) => t.code)).toContain("SUSPICIOUS_EXTENSION");
+    });
+
+    it.each([
+      ["a trailing dot", "shell.php."],
+      ["trailing spaces", "shell.php  "],
+      ["an NTFS alternate data stream", "shell.php::$DATA"],
+    ])("sees through %s", async (_label, filename) => {
+      const result = await scanName(filename);
+      expect(result.threats.map((t) => t.code)).toContain("SUSPICIOUS_EXTENSION");
+    });
+
+    it.each([".htaccess", ".user.ini", "web.config", "WEB.CONFIG", "uploads/.htaccess."])(
+      "blocks the server config filename %s",
+      async (filename) => {
+        const result = await scanName(filename);
+        expect(result.threats.map((t) => t.code)).toContain("SERVER_CONFIG_FILENAME");
+        expect(result.ok).toBe(false);
+      },
+    );
+
+    it("lets products opt back in with allowExtensions", async () => {
+      const result = await scanName("landing.html", { allowExtensions: ["HTML"] });
+      expect(result.threats).toEqual([]);
+    });
+
+    it("does not let allowExtensions remove other defaults", async () => {
+      const result = await scanName("shell.php", { allowExtensions: ["html"] });
+      expect(result.threats.map((t) => t.code)).toContain("SUSPICIOUS_EXTENSION");
+    });
+  });
 });

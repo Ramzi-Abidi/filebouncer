@@ -179,16 +179,17 @@ This limit bounds the aggregated `ScanResult`, not memory allocated inside a cus
 
 ## What it checks
 
-| Area                       | Description                                                          |
-| -------------------------- | -------------------------------------------------------------------- |
-| **Unsafe archive paths**   | ZIP, TAR, and 7z entry names that leave the extract directory        |
-| **Archive size limits**    | Too many entries, huge uncompressed size, extreme compression ratios |
-| **Encrypted entries**      | Password-protected ZIP and 7z payloads that cannot be inspected      |
-| **MIME mismatches**        | Extension or declared MIME disagrees with file signature             |
-| **Risky CSV/TSV cells**    | Cells that start with characters office apps may treat specially     |
-| **Unsafe archive entries** | Absolute paths, link entries, and suspicious names in archives       |
-| **Metadata anomalies**     | Double extensions, executable extensions on “documents”              |
-| **Polyglot files**         | One buffer that looks like more than one format (e.g. image+ZIP)     |
+| Area                       | Description                                                                                                                        |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| **Unsafe archive paths**   | ZIP, TAR, and 7z entry names that leave the extract directory                                                                      |
+| **Archive size limits**    | Too many entries, huge uncompressed size, extreme compression ratios                                                               |
+| **Encrypted entries**      | Password-protected ZIP and 7z payloads that cannot be inspected                                                                    |
+| **MIME mismatches**        | Extension or declared MIME disagrees with file signature                                                                           |
+| **Disguised content**      | PHP, HTML, SVG or scripts uploaded under another name; no signature for a claimed binary type; PHP hidden in images; script in SVG |
+| **Risky CSV/TSV cells**    | Cells that start with characters office apps may treat specially                                                                   |
+| **Unsafe archive entries** | Absolute paths, link entries, and suspicious names in archives                                                                     |
+| **Metadata anomalies**     | Executable and web-server extensions, `.htaccess`/`web.config`, trailing-dot and NTFS stream tricks, double extensions             |
+| **Polyglot files**         | One buffer that looks like more than one format (e.g. image+ZIP)                                                                   |
 
 ### Polyglot PDF detection
 
@@ -355,7 +356,18 @@ Pass options to `new FileSecurityEngine(config)`. All fields are optional.
 | :---------- | :--------- | :------ | :----------------------------------------------------------------------- |
 | `allowList` | `string[]` | none    | If set, only these MIME types are accepted; all others produce a threat. |
 | `denyList`  | `string[]` | none    | MIME types that always produce a threat.                                 |
-| `strict`    | `boolean`  | `false` | Treat MIME mismatches as `critical` instead of `medium`.                 |
+| `strict`    | `boolean`  | `false` | Treat every MIME mismatch as `critical`.                                 |
+
+**Files that claim to be something they are not are blocked by default.** An extension or declared-MIME mismatch is `high`. The exception is a mismatch where both sides are images (a PNG saved as `.jpg`) or both are audio/video (an `.mp4` that is really QuickTime): these are common and harmless, so they are reported as `medium` and do not block at the default threshold.
+
+The scanner also inspects the content itself:
+
+| Code                       | Severity | When                                                                                                                                                                                                                          |
+| :------------------------- | :------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTENT_NOT_RECOGNIZED`   | `high`   | The file claims a binary format with a signature (image, PDF, Office, archive, audio/video) but no signature is found, e.g. a PHP script named `avatar.jpg`. The extension decides when present; otherwise the declared MIME. |
+| `DISGUISED_ACTIVE_CONTENT` | `high`   | The content is HTML, SVG, PHP or a `#!` script, but the extension/declared MIME claims something else.                                                                                                                        |
+| `SVG_ACTIVE_CONTENT`       | `high`   | An SVG contains `<script>`, `on*=` event handlers, `javascript:` URLs or embedded `<foreignObject>`/`<iframe>`/`<embed>`/`<object>`.                                                                                          |
+| `EMBEDDED_PHP`             | `high`   | A real image contains a `<?php` tag (a web shell that runs if a vulnerable server includes the image).                                                                                                                        |
 
 MIME comparisons understand common browser aliases (for example `application/x-zip-compressed` for ZIP on Windows, `image/jpg` and `image/pjpeg` for JPEG). A declared `application/octet-stream` is treated as "unknown", not as a mismatch. Legacy Office files (`.doc`, `.xls`, `.ppt`, `.msg`, ...) are accepted for their Office MIME types; Windows Installer packages that share the same container are detected as `application/x-msi` and still flagged.
 
@@ -366,9 +378,18 @@ Text formats have no file signature. When `allowList` is set, a `.csv`, `.tsv`, 
 | Option                 | Type       | Default   | Description                                                                                                                                          |
 | :--------------------- | :--------- | :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `denyExtensions`       | `string[]` | see below | Lowercased extensions (without dot) that always produce a threat. **Merged** with built-in defaults — you cannot remove the defaults via this field. |
+| `allowExtensions`      | `string[]` | none      | Extensions to remove from the deny list, e.g. `["svg", "html"]` for a product that intentionally accepts them.                                       |
 | `allowDoubleExtension` | `boolean`  | `false`   | Permit multiple dotted extensions such as `.tar.gz`.                                                                                                 |
 
-Built-in denied extensions: `exe`, `scr`, `bat`, `cmd`, `com`, `pif`, `msi`, `vbs`, `js`, `jse`, `wsh`, `ps1`, `dll`, `reg`, `inf`.
+Built-in denied extensions:
+
+- Executables and scripts: `exe`, `scr`, `bat`, `cmd`, `com`, `pif`, `msi`, `vbs`, `js`, `jse`, `wsh`, `ps1`, `dll`, `reg`, `inf`, `hta`, `sh`
+- Run by web servers: `php`, `php3`–`php8`, `phtml`, `pht`, `phps`, `phar`, `jsp`, `jspx`, `asp`, `aspx`, `ashx`, `asmx`, `cgi`, `shtml`
+- Rendered by browsers: `html`, `htm`, `xhtml`
+
+The final extension is checked against the full list. Extensions earlier in the name are only checked for those a web server may execute anywhere in a filename (the PHP family, `cgi`, `shtml`) and for your own `denyExtensions`, so `avatar.php.jpg` is blocked while `example.com.json` is not. Filenames are evaluated as Windows would store them: trailing dots and spaces and NTFS stream suffixes are removed (`shell.php.` and `shell.php::$DATA` are both treated as `shell.php`).
+
+`.htaccess`, `.htpasswd`, `.user.ini` and `web.config` produce `SERVER_CONFIG_FILENAME` (`high`), because they can reconfigure the web server for the directory they are uploaded to.
 
 ### `csv`
 
