@@ -183,13 +183,21 @@ export interface MimeConfig {
   allowList?: string[];
   /** MIME types that always become threats. */
   denyList?: string[];
-  /** Treat MIME mismatches as `critical` instead of `medium`. */
+  /**
+   * Treat every MIME mismatch as `critical`. By default a mismatch is `high`,
+   * or `medium` when both sides are images or both are audio/video.
+   */
   strict?: boolean;
 }
 
 export interface MetadataConfig {
   /** Lowercased extensions (without dot) that always become threats. Merged with built-in defaults. */
   denyExtensions?: string[];
+  /**
+   * Extensions to remove from the deny list, e.g. `["svg", "html"]` for a
+   * product that intentionally accepts them. Applied after `denyExtensions`.
+   */
+  allowExtensions?: string[];
   /** Permit multiple dotted extensions such as `.tar.gz`. Defaults to `false`. */
   allowDoubleExtension?: boolean;
 }

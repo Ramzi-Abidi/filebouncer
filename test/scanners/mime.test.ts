@@ -33,6 +33,10 @@ const MSI_CLSID = Buffer.from([
   0x84, 0x10, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ]);
 
+/** Unit-test context: only the given fields, plus an empty file body. */
+const fakeContext = (fields: Partial<ScannerContext>): ScannerContext =>
+  ({ read: () => Promise.resolve(Buffer.alloc(0)), ...fields }) as ScannerContext;
+
 const codes = (threats: { code: string }[]) => threats.map((threat) => threat.code);
 
 describe("mime scanner", () => {
@@ -44,7 +48,11 @@ describe("mime scanner", () => {
   ])(
     "accepts equivalent extensions %s and %s in default and strict modes",
     async (extension, detectedExt) => {
-      const context = { extension, detectedExt } as ScannerContext;
+      const context = fakeContext({
+        extension,
+        detectedExt,
+        detectedMime: `image/${detectedExt === "jpg" ? "jpeg" : detectedExt}`,
+      });
 
       for (const config of [{}, { strict: true }]) {
         const threats = await new MimeScanner(config).scan(context);
@@ -150,7 +158,7 @@ describe("mime scanner", () => {
     ])(
       "treats declared %s as matching detected %s, even in strict mode",
       async (declared, detected) => {
-        const context = { declaredMime: declared, detectedMime: detected } as ScannerContext;
+        const context = fakeContext({ declaredMime: declared, detectedMime: detected });
         const threats = await new MimeScanner({ strict: true }).scan(context);
         expect(threats).toEqual([]);
       },
@@ -166,16 +174,16 @@ describe("mime scanner", () => {
     });
 
     it("still flags a real declared MIME mismatch", async () => {
-      const context = {
+      const context = fakeContext({
         declaredMime: "application/x-zip-compressed",
         detectedMime: "image/png",
-      } as ScannerContext;
+      });
       const threats = await new MimeScanner().scan(context);
       expect(codes(threats)).toEqual(["DECLARED_MIME_MISMATCH"]);
     });
 
     it("matches allowList entries through aliases", async () => {
-      const context = { detectedMime: "image/jpeg" } as ScannerContext;
+      const context = fakeContext({ detectedMime: "image/jpeg" });
       const threats = await new MimeScanner({ allowList: ["image/jpg"] }).scan(context);
       expect(threats).toEqual([]);
     });
@@ -238,7 +246,7 @@ describe("mime scanner", () => {
       ["binary data", Buffer.from([0x00, 0x01, 0x02, 0x03, 0x61, 0x2c, 0x62])],
     ])("rejects %s named .csv", async (_label, buffer) => {
       const result = await allowCsv().scan(buffer, { filename: "data.csv" });
-      expect(codes(result.threats)).toEqual(["MIME_NOT_ALLOWED"]);
+      expect(codes(result.threats)).toContain("MIME_NOT_ALLOWED");
       expect(result.ok).toBe(false);
     });
 
@@ -249,6 +257,167 @@ describe("mime scanner", () => {
       });
       const result = await engine.scan(Buffer.from("a,b\n1,2\n"), { filename: "data.csv" });
       expect(codes(result.threats)).toEqual(["MIME_NOT_ALLOWED"]);
+    });
+  });
+
+  describe("files that lie about their type are blocked by default", () => {
+    const scanMime = (buffer: Buffer, filename?: string, declaredMime?: string) =>
+      new FileSecurityEngine({ scanners: ["mime"] }).scan(buffer, { filename, declaredMime });
+
+    /** Minimal Windows PE executable that file-type detects as application/x-msdownload. */
+    const EXE = Buffer.concat([
+      Buffer.from("MZ"),
+      Buffer.alloc(0x3a),
+      Buffer.from([0x80, 0, 0, 0]),
+      Buffer.alloc(0x40),
+      Buffer.from("PE\0\0"),
+      Buffer.alloc(200),
+    ]);
+    const ZIP = Buffer.from("UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==", "base64");
+    const JPEG_HEAD = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+      0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+    ]);
+
+    it("blocks an executable renamed to photo.jpg", async () => {
+      const result = await scanMime(EXE, "photo.jpg", "image/jpeg");
+      expect(result.detectedMime).toBe("application/x-msdownload");
+      expect(result.threats.map((t) => [t.code, t.severity])).toEqual([
+        ["EXTENSION_MISMATCH", "high"],
+        ["DECLARED_MIME_MISMATCH", "high"],
+      ]);
+      expect(result.ok).toBe(false);
+    });
+
+    it("blocks a ZIP renamed to invoice.pdf", async () => {
+      const result = await scanMime(ZIP, "invoice.pdf", "application/pdf");
+      expect(result.detectedMime).toBe("application/zip");
+      expect(result.ok).toBe(false);
+    });
+
+    it("reports a PNG saved as .jpg as medium without blocking", async () => {
+      const result = await scanMime(PNG, "photo.jpg", "image/jpeg");
+      expect(result.threats.map((t) => [t.code, t.severity])).toEqual([
+        ["EXTENSION_MISMATCH", "medium"],
+        ["DECLARED_MIME_MISMATCH", "medium"],
+      ]);
+      expect(result.ok).toBe(true);
+    });
+
+    it.each([
+      ["a PHP web shell named avatar.jpg", "<?php system($_GET['c']); ?>", "avatar.jpg"],
+      ["plain text named report.pdf", "quarterly numbers", "report.pdf"],
+      ["text named contract.docx", "not really a document", "contract.docx"],
+    ])("blocks %s as CONTENT_NOT_RECOGNIZED", async (_label, content, filename) => {
+      const result = await scanMime(Buffer.from(content), filename);
+      expect(result.threats.map((t) => t.code)).toContain("CONTENT_NOT_RECOGNIZED");
+      expect(result.ok).toBe(false);
+    });
+
+    it("uses the declared MIME as the claim when there is no filename", async () => {
+      const result = await scanMime(Buffer.from("<html></html>"), undefined, "image/png");
+      expect(result.threats.map((t) => t.code)).toEqual(
+        expect.arrayContaining(["CONTENT_NOT_RECOGNIZED", "DISGUISED_ACTIVE_CONTENT"]),
+      );
+    });
+
+    it.each([
+      [
+        "a CSV declared as application/vnd.ms-excel (Windows)",
+        "a,b\n1,2\n",
+        "data.csv",
+        "application/vnd.ms-excel",
+      ],
+      ["a text file", "hello", "notes.txt", "text/plain"],
+      [
+        "an XML file without a declaration",
+        "<invoice><total>3</total></invoice>",
+        "invoice.xml",
+        "application/xml",
+      ],
+      [
+        "a PDF with bytes before its header",
+        "\r\n%PDF-1.4\n%%EOF\n",
+        "scan.pdf",
+        "application/pdf",
+      ],
+      [
+        "a plain SVG logo",
+        '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',
+        "logo.svg",
+        "image/svg+xml",
+      ],
+      ["an XMP packet in a JPEG", "", "photo.jpg", "image/jpeg"],
+    ])("accepts %s", async (_label, content, filename, declaredMime) => {
+      const buffer =
+        content === ""
+          ? Buffer.concat([JPEG_HEAD, Buffer.from('<?xpacket begin="">')])
+          : Buffer.from(content);
+      const result = await scanMime(buffer, filename, declaredMime);
+      expect(result.threats).toEqual([]);
+      expect(result.ok).toBe(true);
+    });
+
+    it.each([
+      ["HTML", "<!DOCTYPE html><script>alert(1)</script>", "photo.png", "html"],
+      ["HTML after a comment", "<!-- x --><html><body></body></html>", "notes.txt", "html"],
+      ["SVG", '<svg xmlns="http://www.w3.org/2000/svg"></svg>', "logo.png", "svg"],
+      ["PHP", "<?php echo 1; ?>", "readme.txt", "php"],
+      ["a shell script", "#!/bin/sh\nrm -rf /\n", "data.csv", "script"],
+    ])("blocks %s disguised under another name", async (_label, content, filename, kind) => {
+      const result = await scanMime(Buffer.from(content), filename);
+      const finding = result.threats.find((t) => t.code === "DISGUISED_ACTIVE_CONTENT");
+      expect(finding?.severity).toBe("high");
+      expect(finding?.meta?.contentKind).toBe(kind);
+      expect(result.ok).toBe(false);
+    });
+
+    it("does not call HTML disguised when it is named .html", async () => {
+      const result = await scanMime(Buffer.from("<html></html>"), "page.html", "text/html");
+      expect(result.threats).toEqual([]);
+    });
+
+    it.each([
+      [
+        "a script element",
+        '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      ],
+      ["an event handler", '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'],
+      ["a javascript: link", '<svg><a href="javascript:alert(1)"><text>x</text></a></svg>'],
+      ["embedded HTML", "<svg><foreignObject><iframe src=x></iframe></foreignObject></svg>"],
+    ])("blocks an SVG with %s", async (_label, content) => {
+      const result = await scanMime(Buffer.from(content), "logo.svg", "image/svg+xml");
+      expect(result.threats.map((t) => t.code)).toEqual(["SVG_ACTIVE_CONTENT"]);
+      expect(result.ok).toBe(false);
+    });
+
+    it("detects an SVG with an XML declaration as SVG and still checks it for script", async () => {
+      const svg =
+        '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+      const result = await scanMime(Buffer.from(svg), "logo.svg", "image/svg+xml");
+      expect(result.detectedMime).toBe("image/svg+xml");
+      expect(result.threats.map((t) => t.code)).toEqual(["SVG_ACTIVE_CONTENT"]);
+    });
+
+    it("blocks an SVG with an XML declaration disguised as .png", async () => {
+      const svg = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>';
+      const result = await scanMime(Buffer.from(svg), "logo.png");
+      expect(result.threats.map((t) => t.code)).toContain("DISGUISED_ACTIVE_CONTENT");
+      expect(result.ok).toBe(false);
+    });
+
+    it("blocks a real JPEG carrying a PHP tag", async () => {
+      const buffer = Buffer.concat([JPEG_HEAD, Buffer.from("<?PHP system($_GET[1]); ?>")]);
+      const result = await scanMime(buffer, "avatar.jpg", "image/jpeg");
+      expect(result.detectedMime).toBe("image/jpeg");
+      expect(result.threats.map((t) => t.code)).toEqual(["EMBEDDED_PHP"]);
+      expect(result.ok).toBe(false);
+    });
+
+    it("escalates every mismatch to critical in strict mode", async () => {
+      const engine = new FileSecurityEngine({ scanners: ["mime"], mime: { strict: true } });
+      const result = await engine.scan(PNG, { filename: "photo.jpg", declaredMime: "image/jpeg" });
+      expect(result.threats.map((t) => t.severity)).toEqual(["critical", "critical"]);
     });
   });
 });

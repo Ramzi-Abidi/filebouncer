@@ -16,7 +16,54 @@ const DEFAULT_DENY_EXTENSIONS = [
   "dll",
   "reg",
   "inf",
+  "hta",
+  "sh",
+  // Executed by web servers when placed in a public directory.
+  "php",
+  "php3",
+  "php4",
+  "php5",
+  "php7",
+  "php8",
+  "phtml",
+  "pht",
+  "phps",
+  "phar",
+  "jsp",
+  "jspx",
+  "asp",
+  "aspx",
+  "ashx",
+  "asmx",
+  "cgi",
+  "shtml",
+  // Rendered by browsers with full script access to the serving origin.
+  "html",
+  "htm",
+  "xhtml",
 ];
+
+/**
+ * Extensions that Apache-style servers execute wherever they appear in the
+ * name (`AddHandler`), so `avatar.php.jpg` can run as PHP. Every other deny
+ * list entry only matters as the final extension: `example.com.json` is JSON.
+ */
+const SERVER_HANDLER_EXTENSIONS = new Set([
+  "php",
+  "php3",
+  "php4",
+  "php5",
+  "php7",
+  "php8",
+  "phtml",
+  "pht",
+  "phar",
+  "cgi",
+  "shtml",
+]);
+
+/** Files that reconfigure the web server for the directory they land in. */
+const SERVER_CONFIG_FILENAMES = new Set([".htaccess", ".htpasswd", ".user.ini", "web.config"]);
 
 const DOCUMENT_EXTENSIONS = new Set([
   "pdf",
@@ -54,12 +101,23 @@ export class MetadataScanner implements Scanner {
   readonly name = "metadata";
 
   private readonly denyExtensions: Set<string>;
+  /** Deny entries that also count when they appear before the final extension. */
+  private readonly innerDenyExtensions: Set<string>;
 
   constructor(private readonly config: MetadataConfig = {}) {
-    this.denyExtensions = new Set([
-      ...DEFAULT_DENY_EXTENSIONS,
-      ...(config.denyExtensions ?? []).map((ext) => ext.toLowerCase()),
-    ]);
+    const allowed = new Set((config.allowExtensions ?? []).map((ext) => ext.toLowerCase()));
+    this.denyExtensions = new Set(
+      [
+        ...DEFAULT_DENY_EXTENSIONS,
+        ...(config.denyExtensions ?? []).map((ext) => ext.toLowerCase()),
+      ].filter((ext) => !allowed.has(ext)),
+    );
+    const custom = new Set((config.denyExtensions ?? []).map((ext) => ext.toLowerCase()));
+    this.innerDenyExtensions = new Set(
+      [...this.denyExtensions].filter(
+        (ext) => SERVER_HANDLER_EXTENSIONS.has(ext) || custom.has(ext),
+      ),
+    );
   }
 
   appliesTo(ctx: ScannerContext): boolean {
@@ -73,6 +131,7 @@ export class MetadataScanner implements Scanner {
 
     this.checkUnsafeFilename(filename, threats);
     this.checkNullByteFilename(filename, threats);
+    this.checkServerConfigFilename(filename, threats);
 
     const segments = MetadataScanner.parseExtensionSegments(filename);
     if (segments.length === 0) return Promise.resolve(threats);
@@ -88,8 +147,21 @@ export class MetadataScanner implements Scanner {
     return filename.split(/[/\\]/).pop() ?? filename;
   }
 
+  /**
+   * The name the file will actually get on disk. Windows drops trailing dots
+   * and spaces (`shell.php.` → `shell.php`) and treats `name::$DATA` as the
+   * file `name` (NTFS alternate data stream), so both tricks bypass naive
+   * extension checks.
+   */
+  private static effectiveBasename(filename: string) {
+    let base = MetadataScanner.basename(filename);
+    const streamSeparator = base.indexOf(":");
+    if (streamSeparator > 0) base = base.slice(0, streamSeparator);
+    return base.replace(/[. ]+$/, "");
+  }
+
   private static parseExtensionSegments(filename: string) {
-    const base = MetadataScanner.basename(filename);
+    const base = MetadataScanner.effectiveBasename(filename);
     const dot = base.indexOf(".");
     if (dot <= 0) return [];
 
@@ -126,6 +198,19 @@ export class MetadataScanner implements Scanner {
     );
   }
 
+  private checkServerConfigFilename(filename: string, threats: Threat[]) {
+    const base = MetadataScanner.effectiveBasename(filename).toLowerCase();
+    if (!SERVER_CONFIG_FILENAMES.has(base)) return;
+
+    this.pushThreat(
+      threats,
+      "SERVER_CONFIG_FILENAME",
+      "high",
+      `Filename "${base}" can reconfigure the web server for the upload directory`,
+      filename,
+    );
+  }
+
   private checkDoubleExtension(segments: string[], threats: Threat[]) {
     if (this.config.allowDoubleExtension || segments.length <= 1) return;
 
@@ -140,7 +225,12 @@ export class MetadataScanner implements Scanner {
   }
 
   private checkSuspiciousExtension(segments: string[], threats: Threat[]) {
-    const flagged = segments.filter((segment) => this.denyExtensions.has(segment));
+    const finalIndex = segments.length - 1;
+    const flagged = segments.filter((segment, index) =>
+      index === finalIndex
+        ? this.denyExtensions.has(segment)
+        : this.innerDenyExtensions.has(segment),
+    );
     if (flagged.length === 0) return;
 
     this.pushThreat(
