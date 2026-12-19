@@ -84,7 +84,6 @@ describe("CLI helpers", () => {
     const result = {
       ok: false,
       outcome: "blocked",
-      verdict: "malicious",
       size: 100,
       detectedMime: "image/jpeg",
       threats: [
@@ -104,17 +103,14 @@ describe("CLI helpers", () => {
     const text = formatHuman(result, "0.5.0", "polyglot.jpg");
     expect(text).toContain("filebouncer v0.5.0");
     expect(text).toContain("POLYGLOT_DETECTED");
-    expect(text).toContain("Verdict: malicious");
     expect(text).toContain("Outcome: blocked");
     expect(text).toContain("Result: BLOCK");
-    expect(text).not.toContain("Timed out");
   });
 
   it("shows the total when findings are truncated", () => {
     const result = {
       ok: false,
       outcome: "blocked",
-      verdict: "malicious",
       size: 100,
       threats: [
         {
@@ -141,7 +137,6 @@ describe("CLI helpers", () => {
     const result = {
       ok: true,
       outcome: "pass",
-      verdict: "suspicious",
       size: 100,
       detectedMime: "text/plain",
       threats: [
@@ -159,37 +154,32 @@ describe("CLI helpers", () => {
     } satisfies ScanResult;
 
     const text = formatHuman(result, "0.5.0", "sheet.csv");
-    expect(text).toContain("Verdict: suspicious");
     expect(text).toContain("Outcome: pass");
     expect(text).toContain("Result: OK");
-    expect(text).not.toContain("Timed out");
   });
 
-  it("formats human output when the scan timed out", () => {
+  it("formats human output when the scan is incomplete", () => {
     const result = {
       ok: false,
       outcome: "incomplete",
-      verdict: "clean",
       size: 100,
-      detectedMime: "image/jpeg",
+      detectedMime: "application/x-7z-compressed",
       threats: [],
       errors: [
         {
-          scanner: "engine",
-          code: "SCAN_TIMEOUT",
-          message: "Scan budget of 5ms exceeded",
+          scanner: "archive",
+          code: "UNSUPPORTED_ARCHIVE",
+          message: "Archive format is recognized but entry inspection is only supported for ZIP",
         },
       ],
-      scannersRun: ["slow"],
-      scannersSkipped: [{ name: "next", reason: "timeout" }],
+      scannersRun: ["archive"],
+      scannersSkipped: [],
       durationMs: 8,
-      timedOut: true,
     } satisfies ScanResult;
 
-    const text = formatHuman(result, "0.5.0", "photo.jpg");
-    expect(text).toContain("Verdict: clean");
+    const text = formatHuman(result, "0.5.0", "backup.7z");
     expect(text).toContain("Outcome: incomplete");
-    expect(text).toContain("Timed out: yes");
+    expect(text).toContain("UNSUPPORTED_ARCHIVE");
     expect(text).toContain("Result: BLOCK");
   });
 
@@ -197,7 +187,6 @@ describe("CLI helpers", () => {
     const result = {
       ok: false,
       outcome: "incomplete",
-      verdict: "clean",
       size: 100,
       threats: [],
       errors: [
@@ -234,7 +223,6 @@ describe("CLI helpers", () => {
     const result = {
       ok: false,
       outcome: "incomplete",
-      verdict: "clean",
       size: 100,
       threats: [],
       errors: [

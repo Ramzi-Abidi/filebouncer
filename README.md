@@ -34,7 +34,7 @@ npx @filebouncer/core ./your-file.jpg
 Example output when the file is a JPEG that also contains a ZIP:
 
 ```text
-filebouncer v0.6.8
+filebouncer v0.7.0
 
 File: polyglot.jpg
 Size: 38137 bytes
@@ -44,7 +44,6 @@ Findings:
   high     POLYGLOT_DETECTED
            File appears to match more than one format (image/jpeg and application/zip @ 38115)
 
-Verdict: malicious
 Outcome: blocked
 Result: BLOCK
 ```
@@ -52,7 +51,7 @@ Result: BLOCK
 Example output for a normal image:
 
 ```text
-filebouncer v0.6.8
+filebouncer v0.7.0
 
 File: photo.jpg
 Size: 37961 bytes
@@ -60,7 +59,6 @@ Detected MIME: image/jpeg
 
 Findings: (none)
 
-Verdict: clean
 Outcome: pass
 Result: OK
 ```
@@ -158,22 +156,14 @@ filebouncer fills the gap: **lightweight, typed, Node-native structural checks**
 Results follow a clear model:
 
 - **Findings** → `result.threats[]` (e.g. `MIME_MISMATCH`, `UNSAFE_ENTRY_PATH`)
-- **Scan failures** → `result.errors[]` (scanner crash, timeout)
+- **Scan failures** → `result.errors[]` (scanner crash, corrupt or unsupported archive)
 - **Programmer mistakes** → throw `FileBouncerError` (bad config, unsupported input)
 
-`result.outcome` is `pass` when the scan completes without a blocking finding, `blocked` when a finding meets `blockThreshold`, and `incomplete` when any scanner errors or the scan times out. Scan failures take precedence, so a scan with both a blocking finding and an error is `incomplete`.
+`result.outcome` is `pass` when the scan completes without a blocking finding, `blocked` when a finding meets `blockThreshold`, and `incomplete` when any scanner errors. Scan failures take precedence, so a scan with both a blocking finding and an error is `incomplete`.
 
-`result.ok` is `true` only when nothing met `blockThreshold` **and** the scan finished without errors or timeout. Detections and scan failures are **returned as data**, not thrown — your middleware can still inspect `threats` / `errors` for details.
+`result.ok` is `true` only when nothing met `blockThreshold` **and** the scan finished without errors. Detections and scan failures are **returned as data**, not thrown — your middleware can still inspect `threats` / `errors` for details.
 
-The engine retains at most **100 findings** in `result.threats` by default. Configure this with `maxFindings` (a positive integer). When more findings are produced, `findingsTruncated` is `true` and `totalFindings` contains the exact count. Omitted findings still affect `ok`, `verdict`, and `failFast`.
-
-This limit bounds the aggregated `ScanResult`, not memory allocated inside a custom scanner before it returns. Custom scanners that can produce many findings should enforce their own internal limits.
-
-### Scan budgets and early stopping
-
-`timeoutMs` is a soft budget checked before each scanner starts. It does not cancel a `scanner.scan()` already in progress, so one slow scanner can run past the budget. Once the budget has been exceeded, later scanners are skipped, `timedOut` is `true`, `errors` includes a `SCAN_TIMEOUT` entry, and `result.ok` is `false`.
-
-`failFast: true` stops later scanners only after a `critical` finding. A `high` finding meets the default `blockThreshold` and makes `result.ok` false, but does not stop the remaining scanners by itself.
+The engine keeps at most **100 findings** in `result.threats` (a CSV can produce one per cell). When more are produced, `findingsTruncated` is `true` and `totalFindings` contains the exact count. Omitted findings still affect `ok`.
 
 ---
 
@@ -181,9 +171,9 @@ This limit bounds the aggregated `ScanResult`, not memory allocated inside a cus
 
 | Area                       | Description                                                                                                                        |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| **Unsafe archive paths**   | ZIP, TAR, and 7z entry names that leave the extract directory                                                                      |
+| **Unsafe archive paths**   | ZIP entry names that leave the extract directory                                                                                   |
 | **Archive size limits**    | Too many entries, huge uncompressed size, extreme compression ratios                                                               |
-| **Encrypted entries**      | Password-protected ZIP and 7z payloads that cannot be inspected                                                                    |
+| **Encrypted entries**      | Password-protected ZIP payloads that cannot be inspected                                                                           |
 | **MIME mismatches**        | Extension or declared MIME disagrees with file signature                                                                           |
 | **Disguised content**      | PHP, HTML, SVG or scripts uploaded under another name; no signature for a claimed binary type; PHP hidden in images; script in SVG |
 | **Risky CSV/TSV cells**    | Cells that start with characters office apps may treat specially                                                                   |
@@ -199,21 +189,17 @@ For container formats (ZIP and ZIP-based Office/OpenDocument files, TAR, gzip, 7
 
 ### Archive formats
 
-ZIP-family containers are parsed with [`yauzl`](https://github.com/thejoshwolfe/yauzl), TAR containers with [`modern-tar`](https://github.com/ayuhito/modern-tar), and 7z metadata with [`7z-wasm`](https://github.com/use-strict/7z-wasm):
+ZIP-family containers are parsed with [`yauzl`](https://github.com/thejoshwolfe/yauzl). Other archive formats are recognized but not opened, and **fail closed**:
 
-| Format                              | Entry inspection | Notes                                                              |
-| ----------------------------------- | ---------------- | ------------------------------------------------------------------ |
-| ZIP                                 | Yes              | Paths, size/ratio limits, encryption, symlinks                     |
-| JAR, APK                            | Yes              | Treated as ZIP (`.jar` / `.apk` or ZIP MIME)                       |
-| Office ZIP (`docx`, `xlsx`, `pptx`) | No               | Detected as office documents, not opened as ZIP                    |
-| tar, tar.gz, tgz                    | Yes              | Paths, entry/size limits, links; aggregate ratio for gzip variants |
-| 7z                                  | Yes              | Paths, links, encryption, entry/size limits, aggregate ratio       |
-| RAR                                 | No               | RAR4/RAR5 are recognized and rejected with `UNSUPPORTED_ARCHIVE`   |
-| Nested archives                     | No               | `archive.maxDepth` is accepted but recursion is not implemented    |
+| Format                              | Entry inspection | Notes                                              |
+| ----------------------------------- | ---------------- | -------------------------------------------------- |
+| ZIP                                 | Yes              | Paths, size/ratio limits, encryption, symlinks     |
+| JAR, APK                            | Yes              | Treated as ZIP (`.jar` / `.apk` or ZIP MIME)       |
+| Office ZIP (`docx`, `xlsx`, `pptx`) | No               | Detected as office documents, not opened as ZIP    |
+| tar, tar.gz, tgz, 7z, RAR           | No               | Recognized and rejected with `UNSUPPORTED_ARCHIVE` |
+| Nested archives                     | No               | An archive inside a ZIP is not opened              |
 
-A non-ZIP file named `.zip`, non-TAR file named `.tar`, `.tar.gz`, or `.tgz`, and non-7z file named `.7z` are handed to the claimed parser and **fail closed** (`CORRUPT_ARCHIVE`). Files identified or declared as RAR fail closed with `UNSUPPORTED_ARCHIVE`; RAR entry metadata is not inspected. Generic gzip streams (`.gz`) are not treated as TAR. Office ZIP documents are not opened by the archive scanner.
-
-7z inspection runs the metadata-only `7z l -slt` command in an isolated worker; file payloads are not extracted. Listing has a 30-second hard timeout and stops once entry, declared-size, or aggregate-ratio limits are reached. Worker V8 heaps are constrained, but those limits do not cover WebAssembly linear memory; the engine-level `maxFileSize` remains the primary input-memory bound.
+A non-ZIP file named `.zip` fails closed (`CORRUPT_ARCHIVE`). Files named, identified or declared as tar, tar.gz, tgz, 7z or RAR fail closed (`UNSUPPORTED_ARCHIVE`), so `result.ok` is `false` and `result.outcome` is `incomplete`. Generic gzip streams (`.gz`) are not treated as archives.
 
 ### What it does **not** detect
 
@@ -296,43 +282,6 @@ const result = await engine.scan(buffer, { filename: "file.txt" });
 
 Omitted `scanners` still runs every built-in. Pass `scanners: []` to run only custom scanners.
 
-### Advanced — low-level API
-
-The engine uses these internally. You rarely need them directly unless building a custom pipeline.
-
-**Normalize any upload shape:**
-
-```ts
-import { normalizeInput } from "@filebouncer/core";
-
-const input = await normalizeInput(req.file.buffer, {
-  filename: req.file.originalname,
-  declaredMime: req.file.mimetype,
-  maxBytes: 10 * 1024 * 1024,
-});
-
-const buffer = await input.read();
-```
-
-**Detect real file type from bytes** (used by the MIME scanner internally):
-
-```ts
-import { detectType } from "@filebouncer/core";
-
-const detected = await detectType(buffer);
-// { mime: "application/zip", ext: "zip" } or undefined
-```
-
-**Parse extension from filename:**
-
-```ts
-import { parseExtension } from "@filebouncer/core";
-
-parseExtension("report.PDF"); // "pdf"
-parseExtension("archive.tar.gz"); // "gz"
-parseExtension(".bashrc"); // undefined
-```
-
 ---
 
 ## Configuration
@@ -341,14 +290,12 @@ Pass options to `new FileSecurityEngine(config)`. All fields are optional.
 
 ### Engine
 
-| Option           | Type                              | Default             | Description                                                                                                                 |
-| :--------------- | :-------------------------------- | :------------------ | :-------------------------------------------------------------------------------------------------------------------------- |
-| `scanners`       | `BuiltInScannerName[]` \| `"all"` | `"all"`             | Built-in scanners to enable. Omit or pass `"all"` to run every built-in. Pass `[]` to run only `customScanners`.            |
-| `maxFileSize`    | `number`                          | `52428800` (50 MiB) | Hard upper bound on input size in bytes. Inputs larger than this are rejected before scanning.                              |
-| `blockThreshold` | `Severity`                        | `"high"`            | Threats at or above this severity flip `result.ok` to `false`.                                                              |
-| `failFast`       | `boolean`                         | `false`             | Stop the pipeline at the first `critical` finding. See [Scan budgets and early stopping](#scan-budgets-and-early-stopping). |
-| `timeoutMs`      | `number`                          | none                | Overall scan budget in milliseconds. See [Scan budgets and early stopping](#scan-budgets-and-early-stopping).               |
-| `customScanners` | `Scanner[]`                       | `[]`                | User-supplied scanners run alongside the built-ins. See [Custom scanner](#custom-scanner).                                  |
+| Option           | Type                              | Default             | Description                                                                                                      |
+| :--------------- | :-------------------------------- | :------------------ | :--------------------------------------------------------------------------------------------------------------- |
+| `scanners`       | `BuiltInScannerName[]` \| `"all"` | `"all"`             | Built-in scanners to enable. Omit or pass `"all"` to run every built-in. Pass `[]` to run only `customScanners`. |
+| `maxFileSize`    | `number`                          | `52428800` (50 MiB) | Hard upper bound on input size in bytes. Inputs larger than this are rejected before scanning.                   |
+| `blockThreshold` | `Severity`                        | `"high"`            | Threats at or above this severity flip `result.ok` to `false`.                                                   |
+| `customScanners` | `Scanner[]`                       | `[]`                | User-supplied scanners run alongside the built-ins. See [Custom scanner](#custom-scanner).                       |
 
 ### `mime`
 
@@ -403,21 +350,12 @@ By default, cells starting with `=`, a tab, or a carriage return are always flag
 
 ### `archive`
 
-| Option                 | Type      | Default               | Description                                                            |
-| :--------------------- | :-------- | :-------------------- | :--------------------------------------------------------------------- |
-| `maxEntries`           | `number`  | `10000`               | Maximum number of entries before flagging a zip bomb.                  |
-| `maxTotalUncompressed` | `number`  | `104857600` (100 MiB) | Maximum total uncompressed size across all entries in bytes.           |
-| `maxRatio`             | `number`  | `100`                 | Maximum uncompressed:compressed ratio per entry and in aggregate.      |
-| `allowSymlinks`        | `boolean` | `false`               | Permit symlink entries inside archives.                                |
-| `maxDepth`             | —         | —                     | **Reserved / unused.** Nested archive scanning is not yet implemented. |
-
-### `polyglot`
-
-| Option               | Type     | Default     | Description                                                                                             |
-| :------------------- | :------- | :---------- | :------------------------------------------------------------------------------------------------------ |
-| `minSecondaryOffset` | `number` | `0`         | Ignore secondary format signatures whose byte offset is below this value.                               |
-| `maxScanBytes`       | `number` | full buffer | Maximum leading bytes to inspect for secondary signatures.                                              |
-| `trailingTolerance`  | `number` | `32`        | Allowed trailing bytes after a complete primary signature before flagging unexplained trailing content. |
+| Option                 | Type      | Default               | Description                                                       |
+| :--------------------- | :-------- | :-------------------- | :---------------------------------------------------------------- |
+| `maxEntries`           | `number`  | `10000`               | Maximum number of entries before flagging a zip bomb.             |
+| `maxTotalUncompressed` | `number`  | `104857600` (100 MiB) | Maximum total uncompressed size across all entries in bytes.      |
+| `maxRatio`             | `number`  | `100`                 | Maximum uncompressed:compressed ratio per entry and in aggregate. |
+| `allowSymlinks`        | `boolean` | `false`               | Permit symlink entries inside archives.                           |
 
 ### Example
 
@@ -498,7 +436,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and PR guidelines.
 
 - [x] Public types & `ScanResult` model
 - [x] Input normalization
-- [x] File signature detection (`detectType`)
+- [x] File signature detection
 - [x] Scan engine (`FileSecurityEngine`)
 - [x] MIME scanner
 - [x] Metadata scanner
@@ -507,11 +445,29 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and PR guidelines.
 - [x] First npm release
 - [x] Polyglot scanner
 - [x] CLI (`filebouncer` / `npx @filebouncer/core`)
-- [x] tar / tar.gz / tgz archive scanning
-- [x] 7z archive scanning
-- [x] RAR recognition / unsupported rejection
+- [x] Block files that lie about their type by default
+- [x] tar / tar.gz / tgz / 7z / RAR recognition / unsupported rejection
 - [ ] Express & Fastify middleware
 - [ ] Stable `v1.0.0` API
+
+---
+
+## Migrating to 0.7
+
+0.7.0 removes options that few products need, to keep the API small before 1.0.
+
+| Removed                                                | Use instead                                                           |
+| :----------------------------------------------------- | :-------------------------------------------------------------------- |
+| `result.verdict`, `Verdict` type                       | `result.ok` / `result.outcome`, or the highest `threat.severity`      |
+| `failFast`                                             | Nothing: every scanner runs. Files are size-capped, so scans are fast |
+| `timeoutMs`, `result.timedOut`                         | Nothing: bound the work with `maxFileSize`                            |
+| `maxFindings`                                          | Fixed at 100; `findingsTruncated` / `totalFindings` are unchanged     |
+| `archive.maxDepth`                                     | Nothing: it was never implemented                                     |
+| `polyglot` options, `PolyglotConfig` type              | Nothing: built-in defaults are used                                   |
+| tar / tar.gz / tgz / 7z entry inspection               | These now fail closed with `UNSUPPORTED_ARCHIVE`; accept ZIP instead  |
+| Scanner classes (`MimeScanner`, `ArchiveScanner`, ...) | `new FileSecurityEngine({ scanners: ["mime", "archive"] })`           |
+| `detectType`, `normalizeInput`, `parseExtension`       | `result.detectedMime`, `result.extension` from a scan                 |
+| `InputTooLargeError`, `DEFAULT_MAX_FILE_SIZE`          | `FILE_TOO_LARGE` threat in the result; default is 50 MiB              |
 
 ---
 

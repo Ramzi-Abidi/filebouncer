@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  DEFAULT_MAX_FILE_SIZE,
-  FileBouncerError,
-  FileSecurityEngine,
-  ScanFailureError,
-  scanBuffer,
-} from "../../src";
+import { FileBouncerError, FileSecurityEngine, ScanFailureError, scanBuffer } from "../../src";
 import type { EngineConfig, Scanner, ScanOutcome, Severity, Threat } from "../../src";
+import { DEFAULT_MAX_FILE_SIZE } from "../../src/engine";
 
 const BUILT_IN_SCANNERS = ["mime", "metadata", "csv", "archive", "polyglot"];
 
@@ -77,7 +72,6 @@ describe("FileSecurityEngine", () => {
 
     expect(result.ok).toBe(false);
     expect(result.outcome).toBe("incomplete");
-    expect(result.verdict).toBe("malicious");
   });
 
   it("maps ScanFailureError to the provided error code", async () => {
@@ -108,45 +102,6 @@ describe("FileSecurityEngine", () => {
     );
   });
 
-  it("sets ok false when the scan times out", async () => {
-    const slow: Scanner = {
-      name: "slow",
-      appliesTo: () => true,
-      scan: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 30));
-        return [];
-      },
-    };
-
-    const next: Scanner = {
-      name: "next",
-      appliesTo: () => true,
-      scan: async () => [],
-    };
-
-    const engine = new FileSecurityEngine({
-      scanners: [],
-      timeoutMs: 5,
-      customScanners: [slow, next],
-    });
-    const result = await engine.scan(EMPTY, { filename: "report.pdf" });
-
-    expect(result.ok).toBe(false);
-    expect(result.outcome).toBe("incomplete");
-    expect(result.timedOut).toBe(true);
-    expect(result.errors).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          scanner: "engine",
-          code: "SCAN_TIMEOUT",
-        }),
-      ]),
-    );
-    expect(result.scannersSkipped).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "next", reason: "timeout" })]),
-    );
-  });
-
   it("keeps ok true for a clean scan", async () => {
     const clean: Scanner = {
       name: "clean",
@@ -163,7 +118,6 @@ describe("FileSecurityEngine", () => {
     expect(result.ok).toBe(true);
     expect(result.outcome).toBe(PASS_OUTCOME);
     expect(result.errors).toEqual([]);
-    expect(result.timedOut).toBeFalsy();
     expect(result.findingsTruncated).toBeUndefined();
     expect(result.totalFindings).toBeUndefined();
   });
@@ -221,70 +175,28 @@ describe("FileSecurityEngine", () => {
     expect(result.totalFindings).toBe(101);
   });
 
-  it("applies a custom findings limit across scanners in pipeline order", async () => {
-    const first: Scanner = {
-      name: "first",
-      appliesTo: () => true,
-      scan: async () => [makeThreat(0), makeThreat(1)],
-    };
-    const second: Scanner = {
-      name: "second",
-      appliesTo: () => true,
-      scan: async () => [makeThreat(2), makeThreat(3)],
-    };
-
-    const result = await new FileSecurityEngine({
-      scanners: [],
-      maxFindings: 3,
-      customScanners: [first, second],
-    }).scan(EMPTY);
-
-    expect(result.threats.map((threat) => threat.code)).toEqual([
-      "FINDING_0",
-      "FINDING_1",
-      "FINDING_2",
-    ]);
-    expect(result.findingsTruncated).toBe(true);
-    expect(result.totalFindings).toBe(4);
-  });
-
-  it("blocks and fails fast on a critical finding omitted by the limit", async () => {
+  it("blocks on a critical finding omitted by the findings cap", async () => {
     const mixed: Scanner = {
       name: "mixed",
       appliesTo: () => true,
-      scan: async () => [makeThreat(0), makeThreat(1, "critical")],
-    };
-    const next: Scanner = {
-      name: "next",
-      appliesTo: () => true,
-      scan: async () => [],
+      scan: async () => [
+        ...Array.from({ length: 100 }, (_, index) => makeThreat(index)),
+        makeThreat(100, "critical"),
+      ],
     };
 
     const result = await new FileSecurityEngine({
       scanners: [],
-      maxFindings: 1,
       blockThreshold: "critical",
-      failFast: true,
-      customScanners: [mixed, next],
+      customScanners: [mixed],
     }).scan(EMPTY);
 
-    expect(result.threats).toEqual([makeThreat(0)]);
-    expect(result.totalFindings).toBe(2);
+    expect(result.threats).toHaveLength(100);
+    expect(result.totalFindings).toBe(101);
     expect(result.findingsTruncated).toBe(true);
-    expect(result.verdict).toBe("malicious");
     expect(result.ok).toBe(false);
-    expect(result.scannersRun).toEqual(["mixed"]);
-    expect(result.scannersSkipped).toEqual([
-      expect.objectContaining({ name: "next", reason: "fail-fast" }),
-    ]);
+    expect(result.outcome).toBe("blocked");
   });
-
-  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
-    "rejects invalid maxFindings value %s",
-    (maxFindings) => {
-      expect(() => new FileSecurityEngine({ maxFindings })).toThrow(FileBouncerError);
-    },
-  );
 
   it("uses high as the default blockThreshold", async () => {
     const medium: Scanner = {
@@ -325,7 +237,6 @@ describe("FileSecurityEngine", () => {
 
     expect(mediumResult.ok).toBe(true);
     expect(mediumResult.outcome).toBe("pass");
-    expect(mediumResult.verdict).toBe("suspicious");
     expect(mediumResult.threats).toEqual([
       expect.objectContaining({
         code: "MEDIUM_THREAT",
@@ -335,7 +246,6 @@ describe("FileSecurityEngine", () => {
 
     expect(highResult.ok).toBe(false);
     expect(highResult.outcome).toBe("blocked");
-    expect(highResult.verdict).toBe("malicious");
   });
 
   it("honors a custom blockThreshold", async () => {
@@ -359,73 +269,6 @@ describe("FileSecurityEngine", () => {
     }).scan(EMPTY, { filename: "report.pdf" });
 
     expect(result.ok).toBe(false);
-  });
-
-  it("skips later scanners on critical findings when failFast is enabled", async () => {
-    const critical: Scanner = {
-      name: "critical",
-      appliesTo: () => true,
-      scan: async () => [
-        {
-          scanner: "critical",
-          code: "CRITICAL_THREAT",
-          severity: "critical",
-          message: "critical threat",
-        },
-      ],
-    };
-
-    const next: Scanner = {
-      name: "next",
-      appliesTo: () => true,
-      scan: async () => [],
-    };
-
-    const result = await new FileSecurityEngine({
-      scanners: [],
-      failFast: true,
-      customScanners: [critical, next],
-    }).scan(EMPTY, { filename: "report.pdf" });
-
-    expect(result.ok).toBe(false);
-    expect(result.scannersRun).toEqual(["critical"]);
-    expect(result.scannersSkipped).toEqual([
-      expect.objectContaining({
-        name: "next",
-        reason: "fail-fast",
-      }),
-    ]);
-  });
-
-  it("continues after high findings when failFast is enabled", async () => {
-    const high: Scanner = {
-      name: "high",
-      appliesTo: () => true,
-      scan: async () => [
-        {
-          scanner: "high",
-          code: "HIGH_THREAT",
-          severity: "high",
-          message: "high threat",
-        },
-      ],
-    };
-
-    const next: Scanner = {
-      name: "next",
-      appliesTo: () => true,
-      scan: async () => [],
-    };
-
-    const result = await new FileSecurityEngine({
-      scanners: [],
-      failFast: true,
-      customScanners: [high, next],
-    }).scan(EMPTY, { filename: "report.pdf" });
-
-    expect(result.ok).toBe(false);
-    expect(result.scannersRun).toEqual(["high", "next"]);
-    expect(result.scannersSkipped).toEqual([]);
   });
 
   it("enables every built-in scanner when config is omitted", async () => {
@@ -470,13 +313,6 @@ describe("FileSecurityEngine", () => {
       "rejects invalid maxFileSize value %s",
       (maxFileSize) => {
         expect(() => new FileSecurityEngine({ maxFileSize })).toThrow(FileBouncerError);
-      },
-    );
-
-    it.each([Number.NaN, Number.POSITIVE_INFINITY, -100])(
-      "rejects invalid timeoutMs value %s",
-      (timeoutMs) => {
-        expect(() => new FileSecurityEngine({ timeoutMs })).toThrow(FileBouncerError);
       },
     );
 
@@ -546,31 +382,6 @@ describe("FileSecurityEngine", () => {
         () =>
           new FileSecurityEngine({
             archive: { maxRatio: -1 },
-          }),
-      ).toThrow(FileBouncerError);
-      expect(
-        () =>
-          new FileSecurityEngine({
-            archive: { maxDepth: -1 },
-          }),
-      ).toThrow(FileBouncerError);
-
-      expect(
-        () =>
-          new FileSecurityEngine({
-            polyglot: { minSecondaryOffset: -1 },
-          }),
-      ).toThrow(FileBouncerError);
-      expect(
-        () =>
-          new FileSecurityEngine({
-            polyglot: { maxScanBytes: -1 },
-          }),
-      ).toThrow(FileBouncerError);
-      expect(
-        () =>
-          new FileSecurityEngine({
-            polyglot: { trailingTolerance: -1 },
           }),
       ).toThrow(FileBouncerError);
     });

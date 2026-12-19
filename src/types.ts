@@ -12,9 +12,6 @@
  */
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 
-/** Coarse bucket derived from the highest-severity threat in a scan. */
-export type Verdict = "clean" | "suspicious" | "malicious";
-
 /** Final scan disposition, including whether the scan completed successfully. */
 export type ScanOutcome = "pass" | "blocked" | "incomplete";
 
@@ -43,7 +40,7 @@ export interface Threat {
  */
 export interface ScanError {
   scanner: string;
-  /** Stable identifier (e.g. `"SCAN_TIMEOUT"`, `"CORRUPT_ARCHIVE"`). */
+  /** Stable identifier (e.g. `"CORRUPT_ARCHIVE"`, `"UNSUPPORTED_ARCHIVE"`). */
   code: string;
   message: string;
   /** Original error, if any. */
@@ -68,11 +65,10 @@ export interface ScanResult {
    */
   ok: boolean;
   /**
-   * `incomplete` when any scanner failed or the scan timed out, `blocked`
+   * `incomplete` when any scanner failed, `blocked`
    * when a finding met the block threshold, otherwise `pass`.
    */
   outcome: ScanOutcome;
-  verdict: Verdict;
   filename?: string;
   /** Size of the input in bytes. */
   size: number;
@@ -82,7 +78,7 @@ export interface ScanResult {
   declaredMime?: string;
   /** Extension parsed from `filename`, lowercased, without leading dot. */
   extension?: string;
-  /** Findings retained in this result, capped by `EngineConfig.maxFindings`. */
+  /** Findings retained in this result, capped at 100. */
   threats: Threat[];
   /** `true` when additional findings were omitted from `threats`. */
   findingsTruncated?: boolean;
@@ -93,8 +89,6 @@ export interface ScanResult {
   scannersSkipped: SkippedScanner[];
   /** Total wall-clock time spent inside `engine.scan()`, in milliseconds. */
   durationMs: number;
-  /** `true` if the scan was cut short by `timeoutMs`. */
-  timedOut?: boolean;
 }
 
 /**
@@ -143,7 +137,7 @@ export interface Scanner {
   /**
    * Inspect the input and return any findings. Must not throw for
    * malformed input — return a {@link ScanError} via rejection only for
-   * unrecoverable failures (timeouts, OOM); the engine converts thrown
+   * unrecoverable failures (corrupt input, OOM); the engine converts thrown
    * errors into `ScanError` entries automatically.
    */
   scan(ctx: ScannerContext): Promise<Threat[]>;
@@ -159,8 +153,6 @@ export interface ArchiveConfig {
   maxTotalUncompressed?: number;
   /** Maximum uncompressed:compressed ratio per entry and aggregate. */
   maxRatio?: number;
-  /** Maximum recursion depth for nested archives. `0` disables recursion. */
-  maxDepth?: number;
   /** Whether to permit symlink entries. */
   allowSymlinks?: boolean;
 }
@@ -202,24 +194,6 @@ export interface MetadataConfig {
   allowDoubleExtension?: boolean;
 }
 
-export interface PolyglotConfig {
-  /**
-   * Ignore secondary format hits whose byte offset is below this value.
-   * Defaults to `0`.
-   */
-  minSecondaryOffset?: number;
-  /**
-   * Maximum number of leading bytes to inspect for secondary signatures.
-   * Defaults to the full buffer.
-   */
-  maxScanBytes?: number;
-  /**
-   * Allowed trailing bytes after a complete JPEG/PNG before flagging
-   * unexplained trailing content. Defaults to `32`.
-   */
-  trailingTolerance?: number;
-}
-
 export interface EngineConfig {
   /**
    * Built-in scanners to enable. `"all"` enables every shipped scanner.
@@ -235,24 +209,14 @@ export interface EngineConfig {
    */
   maxFileSize?: number;
   /**
-   * Maximum findings retained in `ScanResult.threats`. Defaults to `100`.
-   * Must be a positive integer. All findings still affect blocking and verdicts.
-   */
-  maxFindings?: number;
-  /**
    * Threats with severity >= this value flip `ScanResult.ok` to `false`.
    * Defaults to `"high"`.
    */
   blockThreshold?: Severity;
-  /** Stop the pipeline at the first `critical` finding. */
-  failFast?: boolean;
-  /** Overall scan budget in milliseconds. */
-  timeoutMs?: number;
   archive?: ArchiveConfig;
   csv?: CsvConfig;
   mime?: MimeConfig;
   metadata?: MetadataConfig;
-  polyglot?: PolyglotConfig;
 }
 
 /**
