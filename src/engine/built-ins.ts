@@ -36,7 +36,7 @@ export const resolveBuiltInScanners = (config: EngineConfig): Scanner[] => {
   }
 
   if (selected === "all" || selected.includes("polyglot")) {
-    scanners.push(new PolyglotScanner(config.polyglot));
+    scanners.push(new PolyglotScanner());
   }
 
   return scanners;

@@ -10,37 +10,27 @@ import type {
   ScanResult,
   Scanner,
   ScannerContext,
-  Severity,
   SkippedScanner,
   Threat,
 } from "../types";
-import { computeVerdict, meetsThreshold, moreSevere, SEVERITY_ORDER } from "./verdict";
+import { meetsThreshold, SEVERITY_ORDER } from "./verdict";
 
 export const DEFAULT_MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
-const DEFAULT_MAX_FINDINGS = 100;
+/**
+ * Findings kept in `ScanResult.threats`. A CSV can produce one finding per
+ * cell, so without a cap a single upload could produce a huge result.
+ */
+const MAX_FINDINGS = 100;
 
 export class FileSecurityEngine {
   private readonly config: EngineConfig;
   private readonly scanners: Scanner[];
-  private readonly maxFindings: number;
 
   constructor(config: EngineConfig = {}) {
-    const {
-      maxFileSize,
-      timeoutMs,
-      maxFindings = DEFAULT_MAX_FINDINGS,
-      blockThreshold,
-      scanners,
-    } = config;
+    const { maxFileSize, blockThreshold, scanners } = config;
 
     if (maxFileSize !== undefined && (!Number.isFinite(maxFileSize) || maxFileSize < 0)) {
       throw new FileBouncerError("maxFileSize must be a non-negative finite number");
-    }
-    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
-      throw new FileBouncerError("timeoutMs must be a non-negative finite number");
-    }
-    if (!Number.isInteger(maxFindings) || maxFindings <= 0) {
-      throw new FileBouncerError("maxFindings must be a positive integer");
     }
     if (
       blockThreshold !== undefined &&
@@ -67,7 +57,7 @@ export class FileSecurityEngine {
     }
 
     if (config.archive) {
-      const { maxEntries, maxTotalUncompressed, maxRatio, maxDepth } = config.archive;
+      const { maxEntries, maxTotalUncompressed, maxRatio } = config.archive;
       if (maxEntries !== undefined && (!Number.isInteger(maxEntries) || maxEntries < 0)) {
         throw new FileBouncerError("archive.maxEntries must be a non-negative integer");
       }
@@ -81,28 +71,6 @@ export class FileSecurityEngine {
       }
       if (maxRatio !== undefined && (!Number.isFinite(maxRatio) || maxRatio < 0)) {
         throw new FileBouncerError("archive.maxRatio must be a non-negative finite number");
-      }
-      if (maxDepth !== undefined && (!Number.isInteger(maxDepth) || maxDepth < 0)) {
-        throw new FileBouncerError("archive.maxDepth must be a non-negative integer");
-      }
-    }
-
-    if (config.polyglot) {
-      const { minSecondaryOffset, maxScanBytes, trailingTolerance } = config.polyglot;
-      if (
-        minSecondaryOffset !== undefined &&
-        (!Number.isInteger(minSecondaryOffset) || minSecondaryOffset < 0)
-      ) {
-        throw new FileBouncerError("polyglot.minSecondaryOffset must be a non-negative integer");
-      }
-      if (maxScanBytes !== undefined && (!Number.isInteger(maxScanBytes) || maxScanBytes < 0)) {
-        throw new FileBouncerError("polyglot.maxScanBytes must be a non-negative integer");
-      }
-      if (
-        trailingTolerance !== undefined &&
-        (!Number.isInteger(trailingTolerance) || trailingTolerance < 0)
-      ) {
-        throw new FileBouncerError("polyglot.trailingTolerance must be a non-negative integer");
       }
     }
 
@@ -141,11 +109,9 @@ export class FileSecurityEngine {
         : undefined,
 
       archive: config.archive ? { ...config.archive } : undefined,
-      polyglot: config.polyglot ? { ...config.polyglot } : undefined,
     });
 
     this.scanners = [...resolveBuiltInScanners(this.config), ...(this.config.customScanners ?? [])];
-    this.maxFindings = maxFindings;
   }
 
   use(scanner: Scanner) {
@@ -154,7 +120,6 @@ export class FileSecurityEngine {
 
   async scan(input: RawInput, opts?: ScanOptions): Promise<ScanResult> {
     const startTime = Date.now();
-    const { timeoutMs, failFast } = this.config;
     const scanners = [...this.scanners];
 
     let normalized;
@@ -169,7 +134,6 @@ export class FileSecurityEngine {
         return {
           ok: false,
           outcome: "blocked",
-          verdict: "malicious",
           size: err.observedAtLeast,
           threats: [
             {
@@ -208,27 +172,9 @@ export class FileSecurityEngine {
     const scannersSkipped: SkippedScanner[] = [];
     const blockThreshold = this.config.blockThreshold ?? "high";
     let totalFindings = 0;
-    let worstSeverity: Severity | undefined;
     let isBlocked = false;
-    let hasCriticalFinding = false;
-    let timedOut = false;
 
-    for (let i = 0; i < scanners.length; i++) {
-      const scanner = scanners[i]!;
-
-      if (timeoutMs && Date.now() - startTime >= timeoutMs) {
-        timedOut = true;
-        for (let j = i; j < scanners.length; j++) {
-          scannersSkipped.push({ name: scanners[j]!.name, reason: "timeout" });
-        }
-        errors.push({
-          scanner: "engine",
-          code: "SCAN_TIMEOUT",
-          message: `Scan budget of ${String(timeoutMs)}ms exceeded`,
-        });
-        break;
-      }
-
+    for (const scanner of scanners) {
       if (!scanner.appliesTo(ctx)) {
         scannersSkipped.push({ name: scanner.name, reason: "appliesTo returned false" });
         continue;
@@ -240,11 +186,9 @@ export class FileSecurityEngine {
         const findings = await scanner.scan(ctx);
         for (const finding of findings) {
           totalFindings += 1;
-          worstSeverity = moreSevere(worstSeverity, finding.severity);
           isBlocked ||= meetsThreshold(finding.severity, blockThreshold);
-          hasCriticalFinding ||= finding.severity === "critical";
 
-          if (threats.length < this.maxFindings) {
+          if (threats.length < MAX_FINDINGS) {
             threats.push(finding);
           }
         }
@@ -256,24 +200,15 @@ export class FileSecurityEngine {
           cause: err,
         });
       }
-
-      if (failFast && hasCriticalFinding) {
-        for (let j = i + 1; j < scanners.length; j++) {
-          scannersSkipped.push({ name: scanners[j]!.name, reason: "fail-fast" });
-        }
-        break;
-      }
     }
 
-    const hasScanFailure = errors.length > 0 || timedOut;
-    const verdict = computeVerdict(worstSeverity);
+    const hasScanFailure = errors.length > 0;
     const outcome = hasScanFailure ? "incomplete" : isBlocked ? "blocked" : "pass";
     const findingsTruncated = totalFindings > threats.length;
 
     return {
       ok: !isBlocked && !hasScanFailure,
       outcome,
-      verdict,
       filename: normalized.filename,
       size: normalized.size,
       detectedMime: detected?.mime,
@@ -285,7 +220,6 @@ export class FileSecurityEngine {
       scannersRun,
       scannersSkipped,
       durationMs: Date.now() - startTime,
-      timedOut,
     };
   }
 }

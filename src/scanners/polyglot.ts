@@ -1,6 +1,7 @@
-import type { PolyglotConfig, Scanner, ScannerContext, Severity, Threat } from "../types";
+import type { Scanner, ScannerContext, Severity, Threat } from "../types";
 
-const DEFAULT_TRAILING_TOLERANCE = 32;
+/** Trailing bytes allowed after a complete JPEG/PNG (padding some encoders add). */
+const TRAILING_TOLERANCE = 32;
 /** EOCD is within this many bytes of the end (22-byte record + max comment). */
 const ZIP_EOCD_WINDOW = 22 + 65_535;
 
@@ -58,12 +59,6 @@ interface FormatHit {
   mime: string;
   offset: number;
   evidence: string;
-}
-
-interface ResolvedPolyglotConfig {
-  minSecondaryOffset: number;
-  maxScanBytes?: number;
-  trailingTolerance: number;
 }
 
 const MIME_TO_FAMILY: Record<string, string> = {
@@ -146,16 +141,6 @@ const makeHit = (family: string, mime: string, offset: number, evidence: string)
 export class PolyglotScanner implements Scanner {
   readonly name = "polyglot";
 
-  private readonly options: ResolvedPolyglotConfig;
-
-  constructor(config: PolyglotConfig = {}) {
-    this.options = {
-      minSecondaryOffset: config.minSecondaryOffset ?? 0,
-      maxScanBytes: config.maxScanBytes,
-      trailingTolerance: config.trailingTolerance ?? DEFAULT_TRAILING_TOLERANCE,
-    };
-  }
-
   appliesTo(ctx: ScannerContext): boolean {
     return ctx.size > 0;
   }
@@ -165,17 +150,10 @@ export class PolyglotScanner implements Scanner {
     const buffer = await ctx.read();
     if (buffer.length === 0) return threats;
 
-    const scanLength = Math.min(buffer.length, this.options.maxScanBytes ?? buffer.length);
-    const slice = buffer.subarray(0, scanLength);
+    const primary = this.resolvePrimary(ctx, buffer);
+    const secondary = this.findSecondaryFormats(buffer, buffer.length, primary);
 
-    const primary = this.resolvePrimary(ctx, slice);
-    const secondary = this.findSecondaryFormats(slice, buffer.length, primary);
-
-    const distinctSecondaries = secondary.filter((hit) => {
-      if (hit.offset < this.options.minSecondaryOffset) return false;
-      if (primary?.family === hit.family) return false;
-      return true;
-    });
+    const distinctSecondaries = secondary.filter((hit) => primary?.family !== hit.family);
 
     if (primary && distinctSecondaries.length > 0) {
       const secondarySummary = distinctSecondaries
@@ -197,7 +175,7 @@ export class PolyglotScanner implements Scanner {
     }
 
     // No second format family, but unexplained payload after a complete image.
-    const trailing = this.findTrailingContent(slice, primary?.family);
+    const trailing = this.findTrailingContent(buffer, primary?.family);
     if (trailing !== undefined) {
       threats.push(
         this.makeThreat(
@@ -309,7 +287,7 @@ export class PolyglotScanner implements Scanner {
       const endOffset = this.findJpegEndOffset(slice);
       if (endOffset === undefined) return undefined;
       const trailingBytes = slice.length - endOffset;
-      if (trailingBytes <= this.options.trailingTolerance) return undefined;
+      if (trailingBytes <= TRAILING_TOLERANCE) return undefined;
       return { format: "jpeg", endOffset, trailingBytes };
     }
 
@@ -317,7 +295,7 @@ export class PolyglotScanner implements Scanner {
       const endOffset = this.findPngEndOffset(slice);
       if (endOffset === undefined) return undefined;
       const trailingBytes = slice.length - endOffset;
-      if (trailingBytes <= this.options.trailingTolerance) return undefined;
+      if (trailingBytes <= TRAILING_TOLERANCE) return undefined;
       return { format: "png", endOffset, trailingBytes };
     }
 

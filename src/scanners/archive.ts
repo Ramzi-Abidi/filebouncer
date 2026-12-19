@@ -1,22 +1,31 @@
 import { ScanFailureError } from "../engine/scan-failure-error";
 import type { ArchiveConfig, Scanner, ScannerContext, Threat } from "../types";
 import type { ArchivePolicyOptions } from "./archive-entry";
-import { scanTarArchive } from "./archive-tar";
-import { scanSevenZipArchive } from "./archive-seven-zip";
 import { scanZipArchive } from "./archive-zip";
 
 const ZIP_EXTENSIONS = ["zip", "jar", "apk"];
 const ZIP_MIMES = ["application/zip", "application/x-zip-compressed", "application/java-archive"];
-const TAR_MIMES = ["application/x-tar"];
-const TAR_GZIP_MIMES = ["application/x-compressed-tar", "application/x-tgz"];
-const SEVEN_ZIP_MIMES = ["application/x-7z-compressed"];
-const RAR_MIMES = ["application/x-rar-compressed", "application/vnd.rar"];
+
+/**
+ * Archive formats that are recognized but whose entries are not inspected.
+ * They are reported as an incomplete scan (fail closed), so a product that
+ * wants to accept them must do so deliberately.
+ */
+const UNSUPPORTED_EXTENSIONS = ["tar", "tgz", "7z", "rar"];
+const UNSUPPORTED_MIMES = [
+  "application/x-tar",
+  "application/x-compressed-tar",
+  "application/x-tgz",
+  "application/x-7z-compressed",
+  "application/x-rar-compressed",
+  "application/vnd.rar",
+];
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 const DEFAULT_MAX_TOTAL_UNCOMPRESSED = 100 * 1024 * 1024;
 const DEFAULT_MAX_RATIO = 100;
 
-type ArchiveFormat = "zip" | "tar" | "tar-gzip" | "7z" | "rar";
+type ArchiveFormat = "zip" | "unsupported";
 
 export class ArchiveScanner implements Scanner {
   readonly name = "archive";
@@ -40,10 +49,10 @@ export class ArchiveScanner implements Scanner {
     const format = resolveArchiveFormat(ctx);
     if (format === undefined) return [];
 
-    if (format === "rar") {
+    if (format === "unsupported") {
       throw new ScanFailureError(
         "UNSUPPORTED_ARCHIVE",
-        "RAR archives are recognized but entry inspection is not supported",
+        "Archive format is recognized but entry inspection is only supported for ZIP",
       );
     }
 
@@ -52,43 +61,27 @@ export class ArchiveScanner implements Scanner {
       throw new ScanFailureError("CORRUPT_ARCHIVE", "Archive is empty");
     }
 
-    switch (format) {
-      case "zip":
-        return scanZipArchive(buffer, this.options);
-      case "tar":
-        return scanTarArchive(buffer, false, this.options);
-      case "tar-gzip":
-        return scanTarArchive(buffer, true, this.options);
-      case "7z":
-        return scanSevenZipArchive(buffer, this.options);
-    }
+    return scanZipArchive(buffer, this.options);
   }
 }
 
 function resolveArchiveFormat(ctx: ScannerContext): ArchiveFormat | undefined {
   const filename = ctx.filename?.split(/[/\\]/).pop()?.toLowerCase();
-  if (filename?.endsWith(".tar.gz") || filename?.endsWith(".tgz")) return "tar-gzip";
+  if (filename?.endsWith(".tar.gz")) return "unsupported";
 
-  const extensionFormat = formatFromExtension(ctx.extension);
-  if (extensionFormat !== undefined) return extensionFormat;
-
-  const detectedFormat = formatFromExtension(ctx.detectedExt);
-  if (detectedFormat !== undefined) return detectedFormat;
-
-  const detectedMimeFormat = formatFromMime(ctx.detectedMime);
-  if (detectedMimeFormat !== undefined) return detectedMimeFormat;
-
-  return formatFromMime(ctx.declaredMime);
+  return (
+    formatFromExtension(ctx.extension) ??
+    formatFromExtension(ctx.detectedExt) ??
+    formatFromMime(ctx.detectedMime) ??
+    formatFromMime(ctx.declaredMime)
+  );
 }
 
 function formatFromExtension(extension: string | undefined): ArchiveFormat | undefined {
   if (extension === undefined) return undefined;
   const normalized = extension.toLowerCase();
   if (ZIP_EXTENSIONS.includes(normalized)) return "zip";
-  if (normalized === "tar") return "tar";
-  if (normalized === "tar.gz" || normalized === "tgz") return "tar-gzip";
-  if (normalized === "7z") return "7z";
-  if (normalized === "rar") return "rar";
+  if (UNSUPPORTED_EXTENSIONS.includes(normalized)) return "unsupported";
   return undefined;
 }
 
@@ -96,9 +89,6 @@ function formatFromMime(mime: string | undefined): ArchiveFormat | undefined {
   if (mime === undefined) return undefined;
   const normalized = mime.split(";")[0]!.trim().toLowerCase();
   if (ZIP_MIMES.includes(normalized)) return "zip";
-  if (TAR_MIMES.includes(normalized)) return "tar";
-  if (TAR_GZIP_MIMES.includes(normalized)) return "tar-gzip";
-  if (SEVEN_ZIP_MIMES.includes(normalized)) return "7z";
-  if (RAR_MIMES.includes(normalized)) return "rar";
+  if (UNSUPPORTED_MIMES.includes(normalized)) return "unsupported";
   return undefined;
 }

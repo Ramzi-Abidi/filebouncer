@@ -1,7 +1,7 @@
 import type { Severity, Threat } from "../types";
 
 const ARCHIVE_SCANNER_NAME = "archive";
-export const MIN_COMPRESSED_FOR_RATIO = 64;
+const MIN_COMPRESSED_FOR_RATIO = 64;
 
 export type ArchiveEntryType = "file" | "directory" | "symlink" | "hardlink" | "other";
 

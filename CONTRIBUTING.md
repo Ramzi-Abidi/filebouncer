@@ -72,9 +72,9 @@ Thanks for helping make upload pipelines safer. This project focuses on **struct
 
 ```
 src/
-  engine/          — FileSecurityEngine, budgets, verdict logic
+  engine/          — FileSecurityEngine, severity threshold logic
   scanners/        — Built-in scanners (mime, metadata, csv, archive, polyglot)
-  util/            — Helpers (detectType)
+  util/            — Helpers (file type detection, MIME aliases)
   cli.ts           — filebouncer CLI (bin entry)
   input.ts         — Input normalization
   types.ts         — Public type surface
